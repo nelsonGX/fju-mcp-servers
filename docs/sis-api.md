@@ -18,7 +18,7 @@ only the API facts are used here, none of its code). **None has been called live
 | Transcript PDF | `GET {api}/Score/api/ServiceDeskDigitalDocProvider/ExportSemeTranscriptFile?hy=&ht=&stuNo=&lcid=&isRanking=` | |
 | Enrollment cert terms | `GET {api}/Education/api/OnlineStuStatusCertApply/GetStuInfo?stuNo=&lcId=` | |
 | Enrollment cert PDF | `GET {api}/Education/api/OnlineStuStatusCertApply/Download?stuNO=&entAcaYear=&entAcaTerm=&version=1\|2` | 1 = 中文, 2 = English |
-| Course search | `GET {api}/FjuCourse/api/CourseStudent/CourseStudentQueryByBasics?Hy=&Ht=&CouCna=&TchCna=&lcid=&pageNumber=&pageSize=` | Guest menu has this page; unknown whether the API needs a token |
+| Course search | `GET {api}/FjuCourse/api/CourseStudent/CourseStudentQueryByBasics?Hy=&ScoTyp=100&Ht=&CouCna=&TchCna=&lcid=&sortBy=&descending=false&page=&rowsPerPage=&pageNumber=&pageSize=` | **Checked live 2026-12-14**, no token needed. `ScoTyp` (課程類別) is required; 100 = 一般學期 |
 | General-ed search | `GET {api}/FjuCourse/api/CourseStudent/CourseStudentQueryByGDPT?Hy=&Ht=&GDptGroup=&Lcid=&PageNumber=&PageSize=` | |
 | Leave types | `GET {leave}/RefList/RefLeave` | |
 | Class periods | `GET {leave}/Course/Section` | |
@@ -35,5 +35,5 @@ Responses wrap data as `{"result": ...}`; the client unwraps it.
 ## To verify on first live run
 - [ ] LdapLogin accepts `systemSn: 31` and returns both tokens
 - [ ] RefreshToken works and how long each token lasts
-- [ ] Course search without a token
+- [x] Course search without a token (works; needs ScoTyp)
 - [ ] Field names in grades / rank / leave responses, and which ones carry personal data to redact

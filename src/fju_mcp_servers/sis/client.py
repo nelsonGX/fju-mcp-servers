@@ -26,6 +26,7 @@ DEFAULT_LEAVE_API_BASE = "https://explorelink.fju.edu.tw/stuLeave/api"
 DEFAULT_SYSTEM_SN = 31
 LCID_ZH_TW = 1028
 LCID_EN_US = 1033
+COURSE_TYPE_REGULAR = 100  # 課程類別 一般學期 (ScoTyp); other codes not mapped yet
 
 # Paths that must never be called through raw_api, whatever the settings say.
 FORBIDDEN_PATH_PATTERNS = (
@@ -362,16 +363,22 @@ class SisClient:
         term: int | None = None,
         page: int = 1,
         page_size: int = 25,
+        course_type: int = COURSE_TYPE_REGULAR,
     ) -> Any:
+        """Same request the public 開課資料查詢 page sends (captured from the live site 2026-12-14)."""
         year, term = resolve_term(year, term)
         return await self.get_json(
             "/FjuCourse/api/CourseStudent/CourseStudentQueryByBasics",
             params={
                 "Hy": year,
+                "ScoTyp": course_type,  # 課程類別, required: without it the API returns no rows
                 "Ht": term,
                 "CouCna": keyword,
                 "TchCna": teacher,
                 "lcid": self.settings.lcid,
+                "descending": "false",
+                "page": page,
+                "rowsPerPage": page_size,
                 "pageNumber": page,
                 "pageSize": page_size,
             },
@@ -392,6 +399,7 @@ class SisClient:
             params={
                 "Hy": year,
                 "Ht": term,
+                "ScoTyp": COURSE_TYPE_REGULAR,
                 "GDptGroup": group,
                 "Lcid": self.settings.lcid,
                 "PageNumber": page,

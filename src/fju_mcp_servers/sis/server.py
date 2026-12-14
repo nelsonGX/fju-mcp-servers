@@ -170,11 +170,14 @@ def build_server(
         term: Annotated[int | None, Field(description="1 or 2. Default: current")] = None,
         page: int = 1,
         page_size: Annotated[int, Field(ge=1, le=100)] = 25,
+        course_type: Annotated[
+            int, Field(description="課程類別 code (ScoTyp). 100 = 一般學期 (regular term), the default")
+        ] = 100,
     ) -> Any:
         """Search course offerings (開課資料查詢) by course name and/or teacher. Works without signing in."""
         if not keyword and not teacher:
             return {"error": "Give a course keyword, a teacher, or both."}
-        return await run(sis.search_courses(keyword, teacher, year, term, page, page_size))
+        return await run(sis.search_courses(keyword, teacher, year, term, page, page_size, course_type))
 
     @mcp.tool()
     async def search_general_ed_courses(

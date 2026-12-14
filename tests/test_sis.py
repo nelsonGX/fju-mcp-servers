@@ -162,7 +162,14 @@ async def test_course_search_works_signed_out(settings):
     await client.search_courses(keyword="資料庫", year=115, term=2)
     req = route.calls.last.request
     assert "authorization" not in req.headers
-    assert req.url.params["CouCna"] == "資料庫" and req.url.params["Hy"] == "115"
+    params = req.url.params
+    # Mirrors the request the public search page sends (captured live 2026-12-14).
+    assert params["CouCna"] == "資料庫" and params["Hy"] == "115" and params["Ht"] == "2"
+    assert params["ScoTyp"] == "100"
+    assert params["lcid"] == "1028"
+    assert params["page"] == params["pageNumber"] == "1"
+    assert params["rowsPerPage"] == params["pageSize"] == "25"
+    assert "TchCna" not in params
     await client.aclose()
 
 
