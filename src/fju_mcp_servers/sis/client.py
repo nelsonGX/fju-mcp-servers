@@ -17,6 +17,7 @@ from typing import Any
 
 import httpx
 
+from fju_mcp_servers.common import tls
 from fju_mcp_servers.common.semester import resolve_term
 from fju_mcp_servers.common.tokenstore import Session, TokenStore
 
@@ -96,19 +97,46 @@ def _filename(resp: httpx.Response, fallback: str) -> str:
 class SisClient:
     def __init__(self, settings: SisSettings, transport: httpx.AsyncBaseTransport | None = None) -> None:
         self.settings = settings
-        self._http = httpx.AsyncClient(
-            timeout=settings.timeout,
-            verify=settings.verify_tls,
-            transport=transport,
-            headers={"User-Agent": "fju-mcp-servers/sis"},
-            follow_redirects=False,
-        )
+        self._transport = transport
+        self._http = self._make_http()
+        self._tls_lock = asyncio.Lock()
+        self._tls_repaired: set[str] = set()
         self._session: Session | None = None
         self._auth_lock = asyncio.Lock()
         self._slots = asyncio.Semaphore(max(1, settings.max_concurrency))
 
     async def aclose(self) -> None:
         await self._http.aclose()
+
+    def _make_http(self) -> httpx.AsyncClient:
+        verify: Any = False
+        if self.settings.verify_tls:
+            verify = tls.build_ssl_context() if self._transport is None else True
+        return httpx.AsyncClient(
+            timeout=self.settings.timeout,
+            verify=verify,
+            transport=self._transport,
+            headers={"User-Agent": "fju-mcp-servers/sis"},
+            follow_redirects=False,
+        )
+
+    async def _send(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
+        """Send a request; if the server's certificate chain is incomplete, complete it once and retry."""
+        try:
+            return await self._http.request(method, url, **kwargs)
+        except httpx.ConnectError as exc:
+            host = httpx.URL(url).host
+            if not (self.settings.verify_tls and self._transport is None and tls.is_issuer_error(exc)):
+                raise
+            async with self._tls_lock:
+                if host not in self._tls_repaired:
+                    report = await asyncio.to_thread(tls.repair_chain, host)
+                    if not report.verified_after:
+                        raise SisError(f"TLS certificate check failed for {host}: {report.error}") from exc
+                    self._tls_repaired.add(host)
+                    old, self._http = self._http, self._make_http()
+                    await old.aclose()
+            return await self._http.request(method, url, **kwargs)
 
     # ---- session handling -------------------------------------------------
 
@@ -121,7 +149,8 @@ class SisClient:
         student_id = student_id.strip()
         if not student_id or not password:
             raise AuthError("Student ID and password are both required.")
-        resp = await self._http.post(
+        resp = await self._send(
+            "POST",
             f"{self.settings.api_base}/FjuBase/api/Account/LdapLogin",
             json={"empNo": student_id, "password": password, "systemSn": self.settings.system_sn},
             headers={"Accept": "application/json"},
@@ -143,7 +172,8 @@ class SisClient:
     async def _refresh(self, session: Session) -> Session:
         if not session.refresh_token:
             raise AuthError("No refresh token saved.")
-        resp = await self._http.post(
+        resp = await self._send(
+            "POST",
             f"{self.settings.api_base}/FjuBase/api/Account/RefreshToken",
             params={"refreshToken": session.refresh_token, "empNo": session.student_id},
             headers={"Accept": "application/json", "Authorization": f"Bearer {session.auth_token}"},
@@ -222,11 +252,11 @@ class SisClient:
             headers = {"Accept": accept}
             if session:
                 headers["Authorization"] = f"Bearer {session.auth_token}"
-            resp = await self._http.request(method, url, params=clean, json=json_body, headers=headers)
+            resp = await self._send(method, url, params=clean, json=json_body, headers=headers)
             if resp.status_code == 401 and auth:
                 session = await self._renew(session)
                 headers["Authorization"] = f"Bearer {session.auth_token}"
-                resp = await self._http.request(method, url, params=clean, json=json_body, headers=headers)
+                resp = await self._send(method, url, params=clean, json=json_body, headers=headers)
             if resp.status_code == 401:
                 raise AuthError("The platform rejected the session (HTTP 401).")
             return resp

@@ -9,8 +9,11 @@ import json
 import os
 import sys
 
+import httpx
+
+from fju_mcp_servers.common import tls
 from fju_mcp_servers.common.httpauth import BearerGate
-from fju_mcp_servers.sis.client import AuthError, SisClient
+from fju_mcp_servers.sis.client import AuthError, SisClient, SisError
 from fju_mcp_servers.sis.server import build_server, settings_from_env
 
 
@@ -21,8 +24,11 @@ async def _login(student_id: str | None) -> int:
     client = SisClient(settings)
     try:
         session = await client.login(student_id, password)
-    except AuthError as exc:
+    except (AuthError, SisError) as exc:
         print(f"Login failed: {exc}", file=sys.stderr)
+        return 1
+    except httpx.HTTPError as exc:
+        print(f"Login failed: could not reach the school server ({exc}). Try `fju-sis-mcp tls-check`.", file=sys.stderr)
         return 1
     finally:
         await client.aclose()
@@ -39,6 +45,20 @@ def _status() -> int:
     out.update(session.summary() if session else {"signed_in": False})
     print(json.dumps(out, ensure_ascii=False))
     return 0
+
+
+def _tls_check() -> int:
+    settings = settings_from_env()
+    ok = True
+    for base in (settings.api_base, settings.leave_api_base):
+        host = httpx.URL(base).host
+        try:
+            report = tls.repair_chain(host).as_dict()
+        except OSError as exc:
+            report = {"host": host, "verified_after": False, "error": f"could not connect: {exc}"}
+        ok = ok and bool(report.get("verified_after"))
+        print(json.dumps(report, ensure_ascii=False))
+    return 0 if ok else 1
 
 
 def _serve(args: argparse.Namespace) -> int:
@@ -77,6 +97,7 @@ def main(argv: list[str] | None = None) -> int:
     p_login.add_argument("--student-id")
     sub.add_parser("status", help="Show the saved session, without tokens")
     sub.add_parser("logout", help="Delete the saved session")
+    sub.add_parser("tls-check", help="Check the school servers' certificates and fetch missing intermediates")
     p_serve = sub.add_parser("serve", help="Run the MCP server")
     p_serve.add_argument(
         "--transport",
@@ -92,6 +113,8 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(_login(args.student_id))
     if args.cmd == "status":
         return _status()
+    if args.cmd == "tls-check":
+        return _tls_check()
     if args.cmd == "logout":
         settings_from_env().store.clear()
         print("Saved session deleted.")

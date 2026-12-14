@@ -85,6 +85,21 @@ result, and results are capped at 60k characters.
 See `.env.example`. Main ones: `FJU_SIS_TOOLSET`, `FJU_SIS_LANG` (`zh` or `en`), `FJU_SIS_SESSION_FILE`,
 `FJU_SIS_RAW_WRITES`.
 
+### Certificate errors
+
+If `login` failed with `CERTIFICATE_VERIFY_FAILED ... unable to get local issuer certificate`, the school
+server is sending an incomplete certificate chain. Browsers fill the gap on their own; Python does not.
+The client now does what the browser does: it downloads the missing intermediate certificate from the
+address named in the server's certificate, caches it in `~/.config/fju-mcp/ca-cache/`, and retries.
+Verification stays on, and the chain must still end at a trusted root.
+
+```bash
+uv run fju-sis-mcp tls-check     # shows what it fetched, or what is still missing
+```
+
+If the chain ends at a root that is not trusted here, put that root certificate in a PEM file and set
+`FJU_CA_BUNDLE=/path/to/root.pem`. Do not turn off verification: these requests carry your password and tokens.
+
 ### What is not verified yet
 
 The endpoint paths come from the browser check and public notes in `docs/sis-api.md`. Before relying on it,
