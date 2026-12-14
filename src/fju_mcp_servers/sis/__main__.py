@@ -1,0 +1,94 @@
+"""Command line for the SIS server: `fju-sis-mcp login | status | logout | serve`."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import getpass
+import json
+import os
+import sys
+
+from fju_mcp_servers.common.httpauth import BearerGate
+from fju_mcp_servers.sis.client import AuthError, SisClient
+from fju_mcp_servers.sis.server import build_server, settings_from_env
+
+
+async def _login(student_id: str | None) -> int:
+    settings = settings_from_env()
+    student_id = student_id or settings.student_id or input("Student ID (學號): ").strip()
+    password = settings.password or getpass.getpass("LDAP password (not stored): ")
+    client = SisClient(settings)
+    try:
+        session = await client.login(student_id, password)
+    except AuthError as exc:
+        print(f"Login failed: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        await client.aclose()
+    print(
+        json.dumps({"signed_in": True, **session.summary(), "saved_to": str(settings.store.path)}, ensure_ascii=False)
+    )
+    return 0
+
+
+def _status() -> int:
+    settings = settings_from_env()
+    session = settings.store.load()
+    out = {"session_file": str(settings.store.path), "credentials_configured": settings.credentials_configured}
+    out.update(session.summary() if session else {"signed_in": False})
+    print(json.dumps(out, ensure_ascii=False))
+    return 0
+
+
+def _serve(args: argparse.Namespace) -> int:
+    allowed = [h.strip() for h in os.environ.get("FJU_MCP_ALLOWED_HOSTS", "").split(",") if h.strip()]
+    if args.transport == "stdio":
+        build_server().run("stdio")
+        return 0
+
+    secret = os.environ.get("FJU_MCP_HTTP_TOKEN", "")
+    if not secret and os.environ.get("FJU_MCP_ALLOW_NO_AUTH") != "1":
+        print(
+            "Refusing to serve HTTP without FJU_MCP_HTTP_TOKEN: this server returns grades and other "
+            "personal records. Set the token, or FJU_MCP_ALLOW_NO_AUTH=1 if something in front of it "
+            "already does authentication.",
+            file=sys.stderr,
+        )
+        return 2
+    import uvicorn
+
+    mcp = build_server(host=args.host, allowed_hosts=allowed or None)
+    app = mcp.streamable_http_app()
+    if secret:
+        app = BearerGate(app, secret)
+    uvicorn.run(app, host=args.host, port=args.port, log_level="info", proxy_headers=True)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="fju-sis-mcp", description=__doc__)
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    p_login = sub.add_parser("login", help="Sign in with the LDAP account and save tokens (not the password)")
+    p_login.add_argument("--student-id")
+    sub.add_parser("status", help="Show the saved session, without tokens")
+    sub.add_parser("logout", help="Delete the saved session")
+    p_serve = sub.add_parser("serve", help="Run the MCP server")
+    p_serve.add_argument("--transport", choices=["stdio", "http"], default="stdio")
+    p_serve.add_argument("--host", default="127.0.0.1")
+    p_serve.add_argument("--port", type=int, default=8000)
+    args = parser.parse_args(argv)
+
+    if args.cmd == "login":
+        return asyncio.run(_login(args.student_id))
+    if args.cmd == "status":
+        return _status()
+    if args.cmd == "logout":
+        settings_from_env().store.clear()
+        print("Saved session deleted.")
+        return 0
+    return _serve(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

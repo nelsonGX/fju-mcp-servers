@@ -1,0 +1,228 @@
+from __future__ import annotations
+
+import base64
+import json
+import stat
+import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+import httpx
+import pytest
+import respx
+
+from fju_mcp_servers.common.output import REDACTED, guard, redact
+from fju_mcp_servers.common.semester import current_term
+from fju_mcp_servers.common.tokenstore import NAME_CLAIM, Session, TokenStore
+from fju_mcp_servers.sis.client import (
+    DEFAULT_API_BASE,
+    DEFAULT_LEAVE_API_BASE,
+    NotLoggedIn,
+    SisClient,
+    SisSettings,
+)
+from fju_mcp_servers.sis.server import build_server
+
+API = DEFAULT_API_BASE
+LEAVE = DEFAULT_LEAVE_API_BASE
+
+
+def make_jwt(exp_in: float = 3600, name: str = "測試學生") -> str:
+    def b64(obj: dict) -> str:
+        return base64.urlsafe_b64encode(json.dumps(obj).encode()).decode().rstrip("=")
+
+    return f"{b64({'alg': 'none'})}.{b64({'exp': int(time.time() + exp_in), NAME_CLAIM: name})}.sig"
+
+
+def login_ok(token: str | None = None, refresh: str = "r1") -> httpx.Response:
+    return httpx.Response(200, json={"result": {"auth_token": token or make_jwt(), "refresh_token": refresh}})
+
+
+@pytest.fixture
+def store(tmp_path):
+    return TokenStore(tmp_path / "cfg" / "sis-session.json")
+
+
+@pytest.fixture
+def settings(store):
+    return SisSettings(store=store)
+
+
+# ---- output shaping -------------------------------------------------------
+
+
+def test_redact_keys_and_national_id():
+    data = {
+        "stuNo": "410999999",
+        "idNo": "A123456789",
+        "birthday": "2004-01-01",
+        "homeAddress": "somewhere",
+        "mobilePhone": "0912000000",
+        "tel": "02-0000",
+        "title": "keep",
+        "credit": 3,
+        "note": "ID A123456789 here",
+        "items": [{"auth_token": "x", "courseName": "資料庫"}],
+    }
+    out = redact(data)
+    for key in ("idNo", "birthday", "homeAddress", "mobilePhone", "tel"):
+        assert out[key] == REDACTED
+    assert out["title"] == "keep" and out["credit"] == 3 and out["stuNo"] == "410999999"
+    assert "A123456789" not in out["note"]
+    assert out["items"][0]["auth_token"] == REDACTED
+    assert out["items"][0]["courseName"] == "資料庫"
+
+
+def test_guard_trims_long_lists():
+    big = [{"n": i, "pad": "x" * 200} for i in range(1000)]
+    out = guard(big, max_chars=5_000)
+    assert out["truncated"] is True and out["total_items"] == 1000
+    assert len(json.dumps(out)) <= 5_500
+
+
+@pytest.mark.parametrize(
+    ("when", "expected"),
+    [
+        (datetime(2026, 12, 14), (115, 1)),
+        (datetime(2027, 1, 20), (115, 1)),
+        (datetime(2027, 3, 1), (115, 2)),
+        (datetime(2027, 8, 1), (116, 1)),
+    ],
+)
+def test_current_term(when, expected):
+    assert current_term(when.replace(tzinfo=ZoneInfo("Asia/Taipei"))) == expected
+
+
+# ---- token store ----------------------------------------------------------
+
+
+def test_token_store_is_private_and_has_no_password(store):
+    store.save(Session(student_id="410999999", auth_token=make_jwt(), refresh_token="r"))
+    mode = stat.S_IMODE(store.path.stat().st_mode)
+    assert mode == 0o600
+    assert "password" not in store.path.read_text()
+    loaded = store.load()
+    assert loaded and loaded.display_name == "測試學生" and not loaded.is_expired()
+
+
+# ---- client ---------------------------------------------------------------
+
+
+@respx.mock
+async def test_login_saves_session(settings):
+    route = respx.post(f"{API}/FjuBase/api/Account/LdapLogin").mock(return_value=login_ok())
+    client = SisClient(settings)
+    session = await client.login("410999999", "pw")
+    body = json.loads(route.calls.last.request.content)
+    assert body == {"empNo": "410999999", "password": "pw", "systemSn": 31}
+    assert settings.store.load().auth_token == session.auth_token
+    await client.aclose()
+
+
+@respx.mock
+async def test_401_triggers_refresh_then_retry(settings):
+    settings.store.save(Session(student_id="410999999", auth_token=make_jwt(), refresh_token="r1"))
+    new_token = make_jwt()
+    respx.post(f"{API}/FjuBase/api/Account/RefreshToken").mock(return_value=login_ok(new_token, "r2"))
+    grades = respx.get(f"{API}/Score/api/GradesInquiry/Grades").mock(
+        side_effect=[httpx.Response(401), httpx.Response(200, json={"result": [{"courseName": "統計學"}]})]
+    )
+    client = SisClient(settings)
+    result = await client.grades()
+    assert result == [{"courseName": "統計學"}]
+    assert grades.calls.last.request.headers["authorization"] == f"Bearer {new_token}"
+    assert settings.store.load().refresh_token == "r2"
+    await client.aclose()
+
+
+@respx.mock
+async def test_expired_session_relogs_in_with_credentials(store):
+    store.save(Session(student_id="410999999", auth_token=make_jwt(exp_in=-10), refresh_token=""))
+    settings = SisSettings(store=store, student_id="410999999", password="pw")
+    respx.post(f"{API}/FjuBase/api/Account/LdapLogin").mock(return_value=login_ok())
+    respx.get(f"{API}/Register/api/NotFile/Info").mock(return_value=httpx.Response(200, json={"result": {"ok": 1}}))
+    client = SisClient(settings)
+    assert await client.registration_status() == {"ok": 1}
+    await client.aclose()
+
+
+async def test_not_logged_in_without_session_or_credentials(settings):
+    client = SisClient(settings)
+    with pytest.raises(NotLoggedIn):
+        await client.ensure_session()
+    await client.aclose()
+
+
+@respx.mock
+async def test_course_search_works_signed_out(settings):
+    route = respx.get(f"{API}/FjuCourse/api/CourseStudent/CourseStudentQueryByBasics").mock(
+        return_value=httpx.Response(200, json={"result": {"items": []}})
+    )
+    client = SisClient(settings)
+    await client.search_courses(keyword="資料庫", year=115, term=2)
+    req = route.calls.last.request
+    assert "authorization" not in req.headers
+    assert req.url.params["CouCna"] == "資料庫" and req.url.params["Hy"] == "115"
+    await client.aclose()
+
+
+def test_forbidden_paths():
+    assert SisClient.path_forbidden("/StuLeave/123/Confirm")
+    assert SisClient.path_forbidden("/FjuBase/api/Account/LdapLogin")
+    assert not SisClient.path_forbidden("/StuLeave/Stat")
+
+
+# ---- server ---------------------------------------------------------------
+
+
+async def test_toolsets(settings):
+    public = {t.name for t in await build_server(settings, toolset="public").list_tools()}
+    student = {t.name for t in await build_server(settings, toolset="student").list_tools()}
+    assert public == {"server_info", "search_courses", "search_general_ed_courses"}
+    assert {"list_grades", "leave_stats", "raw_api", "auth_status"} <= student
+    assert not any("submit" in n or "confirm" in n or "apply" in n for n in student)
+
+
+def _payload(result):
+    content = result[0] if isinstance(result, tuple) else result
+    return json.loads(content[0].text)
+
+
+@respx.mock
+async def test_list_grades_tool_redacts(settings):
+    settings.store.save(Session(student_id="410999999", auth_token=make_jwt(), refresh_token="r"))
+    respx.get(f"{API}/Score/api/GradesInquiry/Grades").mock(
+        return_value=httpx.Response(200, json={"result": [{"courseName": "會計學", "score": 88, "idNo": "A123456789"}]})
+    )
+    server = build_server(settings, toolset="student")
+    data = _payload(await server.call_tool("list_grades", {}))
+    assert data["count"] == 1
+    assert data["items"][0]["score"] == 88 and data["items"][0]["idNo"] == REDACTED
+
+
+@respx.mock
+async def test_raw_api_blocks_writes_and_confirm(settings):
+    settings.store.save(Session(student_id="410999999", auth_token=make_jwt(), refresh_token="r"))
+    server = build_server(settings, toolset="student", raw_writes=False)
+    out = _payload(await server.call_tool("raw_api", {"path": "/StuLeave", "service": "leave", "method": "POST"}))
+    assert "GET-only" in out["error"]
+    server_w = build_server(settings, toolset="student", raw_writes=True)
+    out = _payload(
+        await server_w.call_tool("raw_api", {"path": "/StuLeave/9/Confirm", "service": "leave", "method": "PUT"})
+    )
+    assert "blocked" in out["error"]
+
+
+@respx.mock
+async def test_leave_stats_uses_leave_api(settings):
+    settings.store.save(Session(student_id="410999999", auth_token=make_jwt(), refresh_token="r"))
+    route = respx.get(f"{LEAVE}/StuLeave/Stat").mock(return_value=httpx.Response(200, json={"result": []}))
+    server = build_server(settings, toolset="student")
+    await server.call_tool("leave_stats", {"year": 115, "term": 1})
+    assert route.calls.last.request.url.params["StuNo"] == "410999999"
+
+
+async def test_tool_returns_error_when_signed_out(settings):
+    server = build_server(settings, toolset="student")
+    data = _payload(await server.call_tool("list_grades", {}))
+    assert data["kind"] == "NotLoggedIn"
