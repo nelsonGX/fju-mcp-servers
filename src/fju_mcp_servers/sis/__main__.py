@@ -61,7 +61,26 @@ def _tls_check() -> int:
     return 0 if ok else 1
 
 
+def _startup_sign_in_note() -> str | None:
+    """One line on stderr at startup when the server can't act as the student yet."""
+    settings = settings_from_env()
+    if settings.credentials_configured:
+        return None
+    session = settings.store.load()
+    if session is None:
+        return (
+            f"fju-sis: no saved sign-in at {settings.store.path} and no FJU_STUDENT_ID/FJU_PASSWORD set; "
+            "only the public course search will work until you run `fju-sis-mcp login`."
+        )
+    if session.is_expired(skew=0) and not session.refresh_token:
+        return f"fju-sis: the saved sign-in at {settings.store.path} has expired; run `fju-sis-mcp login` again."
+    return None
+
+
 def _serve(args: argparse.Namespace) -> int:
+    note = _startup_sign_in_note()
+    if note:
+        print(note, file=sys.stderr)
     allowed = [h.strip() for h in (env("FJU_MCP_ALLOWED_HOSTS") or "").split(",") if h.strip()]
     if args.transport not in ("http", "stdio"):
         print(f"Unknown transport {args.transport!r}; use http or stdio.", file=sys.stderr)

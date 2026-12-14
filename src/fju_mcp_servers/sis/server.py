@@ -159,6 +159,8 @@ def build_server(
             "language": "en" if settings.lcid == LCID_EN_US else "zh-TW",
             "credentials_configured": settings.credentials_configured,
             "session_saved": session is not None,
+            "session_expired": session.is_expired(skew=0) if session else None,
+            "last_renew_error": sis.last_renew_error,
             "verify_tls": settings.verify_tls,
         }
 
@@ -181,14 +183,32 @@ def build_server(
 
     @mcp.tool()
     async def search_general_ed_courses(
-        group: Annotated[str, Field(description="General-education group code (GDptGroup), as the platform uses it")],
-        year: int | None = None,
-        term: int | None = None,
+        group: Annotated[
+            str,
+            Field(
+                description="通識領域 code: NT 自然與科技, PT 人文藝術, ST 社會科學, DT 永續素養 "
+                "(the Chinese name also works)"
+            ),
+        ],
+        year: Annotated[int | None, Field(description="ROC academic year, e.g. 115. Default: current")] = None,
+        term: Annotated[int | None, Field(description="1 or 2. Default: current")] = None,
+        sub_group: Annotated[
+            str | None, Field(description="通識學群 code such as PTA8; list them with list_general_ed_subgroups")
+        ] = None,
+        division: Annotated[str, Field(description="開課部別: D 日間部 (default), C 進修部, G 研究所, T 二年制")] = "D",
+        open_only: Annotated[bool, Field(description="Only courses open for selection (開放選課條)")] = False,
         page: int = 1,
         page_size: Annotated[int, Field(ge=1, le=100)] = 25,
     ) -> Any:
-        """List general-education (通識) course offerings for one group."""
-        return await run(sis.search_general_ed(group, year, term, page, page_size))
+        """List general-education (通識) course offerings in one area (通識課程查詢). Works without signing in."""
+        return await run(sis.search_general_ed(group, year, term, page, page_size, sub_group, division, open_only))
+
+    @mcp.tool()
+    async def list_general_ed_subgroups(
+        group: Annotated[str, Field(description="通識領域 code: NT, PT, ST or DT")],
+    ) -> Any:
+        """The 通識學群 (sub-groups) inside one general-education area, for search_general_ed_courses."""
+        return await run(sis.general_ed_subgroups(group))
 
     if toolset == "public":
         return mcp
@@ -201,7 +221,14 @@ def build_server(
         try:
             session = await sis.ensure_session()
         except AuthError as exc:
-            return {"signed_in": False, "error": str(exc), "credentials_configured": settings.credentials_configured}
+            return {
+                "signed_in": False,
+                "error": str(exc),
+                "credentials_configured": settings.credentials_configured,
+                "session_file": str(settings.store.path),
+                "session_file_exists": settings.store.path.exists(),
+                "last_renew_error": sis.last_renew_error,
+            }
         return {"signed_in": True, **session.summary()}
 
     @mcp.tool()
@@ -224,7 +251,9 @@ def build_server(
 
     @mcp.tool()
     async def registration_status() -> Any:
-        """This term's registration status (當學期註冊狀況), e.g. whether it shows 已註冊."""
+        """This term's registration status (當學期註冊狀況). `registered` is true, false, or null if unknown.
+
+        Outside the registration page's query window it falls back to the enrollment record's flag."""
         return await run(sis.registration_status())
 
     @mcp.tool()

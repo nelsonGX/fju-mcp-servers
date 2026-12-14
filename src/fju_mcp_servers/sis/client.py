@@ -28,6 +28,49 @@ LCID_ZH_TW = 1028
 LCID_EN_US = 1033
 COURSE_TYPE_REGULAR = 100  # 課程類別 一般學期 (ScoTyp); other codes not mapped yet
 
+# 通識領域 codes the 通識課程查詢 page offers (checked live 2026-12-14).
+GEN_ED_GROUPS = {
+    "NT": "自然與科技領域",
+    "PT": "人文藝術領域",
+    "ST": "社會科學領域",
+    "DT": "永續素養領域",
+}
+_GEN_ED_ALIASES = {
+    "自然": "NT",
+    "自然與科技": "NT",
+    "自然科技": "NT",
+    "science": "NT",
+    "natural": "NT",
+    "人文": "PT",
+    "人文藝術": "PT",
+    "humanities": "PT",
+    "arts": "PT",
+    "社會": "ST",
+    "社會科學": "ST",
+    "social": "ST",
+    "永續": "DT",
+    "永續素養": "DT",
+    "sustainability": "DT",
+}
+# 開課部別: D 日間部, C 進修部, G 研究所, T 二年制 (as listed on the page)
+DIVISIONS = ("D", "C", "G", "T")
+
+
+def normalize_gen_ed_group(group: str) -> str:
+    raw = (group or "").strip()
+    code = raw.upper()
+    if code in GEN_ED_GROUPS:
+        return code
+    for name, alias_code in _GEN_ED_ALIASES.items():
+        if raw.lower() == name.lower() or raw == GEN_ED_GROUPS.get(alias_code):
+            return alias_code
+    for c, label in GEN_ED_GROUPS.items():
+        if raw and raw in label:
+            return c
+    choices = ", ".join(f"{c} ({n})" for c, n in GEN_ED_GROUPS.items())
+    raise SisError(f"Unknown general-education area {group!r}. Use one of: {choices}.")
+
+
 # Paths that must never be called through raw_api, whatever the settings say.
 FORBIDDEN_PATH_PATTERNS = (
     re.compile(r"/StuLeave/[^/]+/Confirm", re.I),  # final leave submission
@@ -104,6 +147,7 @@ class SisClient:
         self._tls_repaired: set[str] = set()
         self._session: Session | None = None
         self._auth_lock = asyncio.Lock()
+        self.last_renew_error: str | None = None
         self._slots = asyncio.Semaphore(max(1, settings.max_concurrency))
 
     async def aclose(self) -> None:
@@ -202,16 +246,31 @@ class SisClient:
             current = self.cached_session()
             if current is not None and stale is not None and current.auth_token != stale.auth_token:
                 return current  # someone else already renewed it
+            refresh_note = ""
             if current is not None and current.refresh_token:
                 try:
-                    return await self._refresh(current)
-                except (AuthError, httpx.HTTPError):
-                    pass
+                    session = await self._refresh(current)
+                    self.last_renew_error = None
+                    return session
+                except (AuthError, httpx.HTTPError) as exc:
+                    self.last_renew_error = f"Token refresh failed: {exc}"
+                    refresh_note = f" The saved session expired and the platform refused to refresh it ({exc})."
             if self.settings.credentials_configured:
-                return await self.login(self.settings.student_id or "", self.settings.password or "")
+                try:
+                    session = await self.login(self.settings.student_id or "", self.settings.password or "")
+                except AuthError as exc:
+                    self.last_renew_error = f"Automatic re-login failed: {exc}"
+                    raise
+                self.last_renew_error = None
+                return session
+            if current is None:
+                msg = "Not signed in to the Student Information Platform."
+            else:
+                msg = "The saved sign-in has expired." + refresh_note
+            self.last_renew_error = self.last_renew_error or msg
             raise NotLoggedIn(
-                "Not signed in to the Student Information Platform. Run `fju-sis-mcp login` "
-                "on the server, or set FJU_STUDENT_ID and FJU_PASSWORD."
+                msg + " Run `fju-sis-mcp login` on the server, or put FJU_STUDENT_ID and FJU_PASSWORD "
+                "(or FJU_PASSWORD_FILE) in the server's .env so it can sign in again by itself."
             )
 
     async def ensure_session(self) -> Session:
@@ -299,7 +358,51 @@ class SisClient:
         return await self.get_json("/Score/api/GradesInquiry/Rank/Semester")
 
     async def registration_status(self) -> Any:
-        return await self.get_json("/Register/api/NotFile/Info", params={"lcID": self.settings.lcid})
+        """當學期註冊狀況, with a plain-language reading.
+
+        The platform's registerStatus is 1 once registration is done and null outside the window in
+        which the 註冊狀況 page answers. When it is null, the enrollment record's isReg for the same
+        term is added, since that list keeps the registered flag all term.
+        """
+        info = await self.get_json("/Register/api/NotFile/Info", params={"lcID": self.settings.lcid})
+        if not isinstance(info, dict):
+            return info
+        status = info.get("registerStatus")
+        out: dict[str, Any] = {"registration_page": info}
+        if status == 1:
+            out.update(registered=True, status_text="已完成註冊 (registered)", source="registration page")
+            return out
+        if status is not None:
+            out.update(registered=None, status_text=f"Status code {status}; see registration_page.errorFields")
+            return out
+        out.update(
+            registered=None,
+            status_text="The registration page gives no status right now "
+            "(outside its query window, or not confirmed yet).",
+        )
+        try:
+            record = await self.enrollment_cert_terms()
+        except (SisError, AuthError, httpx.HTTPError):
+            return out
+        rows = record.get("hisStuStatusInfo") if isinstance(record, dict) else None
+        hy, ht = info.get("hy"), info.get("ht")
+        match = None
+        for row in rows or []:
+            if not isinstance(row, dict):
+                continue
+            same_term = hy is not None and str(row.get("hy")) == str(hy) and str(row.get("ht")) == str(ht)
+            if same_term or (match is None and row.get("isCurrent")):
+                match = row
+                if same_term:
+                    break
+        if match is not None and match.get("isReg") is not None:
+            out.update(
+                registered=bool(match.get("isReg")),
+                status_text=("已註冊 (registered)" if match.get("isReg") else "未註冊 (not registered)")
+                + f" for {match.get('hy')}-{match.get('ht')}, per the enrollment record",
+                source="enrollment record (在學證明 list)",
+            )
+        return out
 
     # ---- documents --------------------------------------------------------
 
@@ -392,20 +495,51 @@ class SisClient:
         term: int | None = None,
         page: int = 1,
         page_size: int = 25,
+        sub_group: str | None = None,
+        division: str = "D",
+        open_only: bool = False,
     ) -> Any:
+        """Same request the public 通識課程查詢 page sends (captured from the live site 2026-12-14).
+
+        The API silently ignores an unknown GDptGroup and returns every course, so the code is
+        checked here first.
+        """
+        group = normalize_gen_ed_group(group)
+        if sub_group:
+            sub_group = sub_group.strip().upper()
+            if not sub_group.startswith(group):
+                raise SisError(f"Sub-group {sub_group} is not in area {group}; see list_general_ed_subgroups.")
+        division = division.strip().upper()
+        if division not in DIVISIONS:
+            raise SisError(f"Unknown division {division!r}; use one of {', '.join(DIVISIONS)}.")
         year, term = resolve_term(year, term)
         return await self.get_json(
             "/FjuCourse/api/CourseStudent/CourseStudentQueryByGDPT",
             params={
                 "Hy": year,
-                "Ht": term,
                 "ScoTyp": COURSE_TYPE_REGULAR,
                 "GDptGroup": group,
+                "GDptNo": sub_group,
+                "DayNgt": division,  # 開課部別; without it other divisions' courses come back too
+                "ACTFlag": "true" if open_only else "false",  # 是否開放選課條
+                "Ht": term,
                 "Lcid": self.settings.lcid,
-                "PageNumber": page,
-                "PageSize": page_size,
+                "sortBy": "",
+                "descending": "false",
+                "page": page,
+                "rowsPerPage": page_size,
+                "pageNumber": page,
+                "pageSize": page_size,
             },
             auth=await self._maybe_authed(),
+        )
+
+    async def general_ed_subgroups(self, group: str) -> Any:
+        """學群 list for one 通識 area, as the 通識課程查詢 page loads it."""
+        return await self.get_json(
+            "/FjuCourse/api/SelfLearning/SelfLearningGDptNODDL",
+            params={"gdptGroup": normalize_gen_ed_group(group), "lcId": self.settings.lcid},
+            auth=False,
         )
 
     # ---- leave (read only) -------------------------------------------------

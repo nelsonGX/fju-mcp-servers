@@ -140,9 +140,12 @@ async def test_expired_session_relogs_in_with_credentials(store):
     store.save(Session(student_id="410999999", auth_token=make_jwt(exp_in=-10), refresh_token=""))
     settings = SisSettings(store=store, student_id="410999999", password="pw")
     respx.post(f"{API}/FjuBase/api/Account/LdapLogin").mock(return_value=login_ok())
-    respx.get(f"{API}/Register/api/NotFile/Info").mock(return_value=httpx.Response(200, json={"result": {"ok": 1}}))
+    respx.get(f"{API}/Register/api/NotFile/Info").mock(
+        return_value=httpx.Response(200, json={"result": {"hy": 115, "ht": 1, "registerStatus": 1}})
+    )
     client = SisClient(settings)
-    assert await client.registration_status() == {"ok": 1}
+    out = await client.registration_status()
+    assert out["registered"] is True and out["source"] == "registration page"
     await client.aclose()
 
 
@@ -185,7 +188,7 @@ def test_forbidden_paths():
 async def test_toolsets(settings):
     public = {t.name for t in await build_server(settings, toolset="public").list_tools()}
     student = {t.name for t in await build_server(settings, toolset="student").list_tools()}
-    assert public == {"server_info", "search_courses", "search_general_ed_courses"}
+    assert public == {"server_info", "search_courses", "search_general_ed_courses", "list_general_ed_subgroups"}
     assert {"list_grades", "leave_stats", "raw_api", "auth_status"} <= student
     assert not any("submit" in n or "confirm" in n or "apply" in n for n in student)
 
@@ -300,3 +303,73 @@ async def test_client_reopens_after_close(tmp_path):
     )
     await client.aclose()
     assert await client.search_courses(keyword="x") == []
+
+
+GDPT = f"{API}/FjuCourse/api/CourseStudent/CourseStudentQueryByGDPT"
+
+
+@respx.mock
+async def test_general_ed_search_sends_the_pages_params(settings):
+    route = respx.get(GDPT).mock(return_value=httpx.Response(200, json={"result": {"result": []}}))
+    client = SisClient(settings)
+    await client.search_general_ed("人文藝術", year=115, term=1, sub_group="pta8", open_only=True)
+    params = route.calls.last.request.url.params
+    assert params["GDptGroup"] == "PT" and params["GDptNo"] == "PTA8"
+    assert params["DayNgt"] == "D" and params["ACTFlag"] == "true" and params["ScoTyp"] == "100"
+    assert params["Hy"] == "115" and params["Ht"] == "1"
+    await client.search_general_ed("nt", year=115, term=1)
+    params = route.calls.last.request.url.params
+    assert params["GDptGroup"] == "NT" and "GDptNo" not in params and params["ACTFlag"] == "false"
+    await client.aclose()
+
+
+@respx.mock
+async def test_general_ed_rejects_unknown_area_instead_of_returning_everything(settings):
+    route = respx.get(GDPT).mock(return_value=httpx.Response(200, json={"result": {"result": []}}))
+    server = build_server(settings, toolset="public")
+    data = _payload(await server.call_tool("search_general_ed_courses", {"group": "1"}))
+    assert "error" in data and "NT" in data["error"]
+    data = _payload(await server.call_tool("search_general_ed_courses", {"group": "PT", "sub_group": "NTA1"}))
+    assert "error" in data
+    assert not route.called
+
+
+@respx.mock
+async def test_registration_falls_back_to_enrollment_record(settings):
+    settings.store.save(Session(student_id="410999999", auth_token=make_jwt(), refresh_token="r"))
+    respx.get(f"{API}/Register/api/NotFile/Info").mock(
+        return_value=httpx.Response(200, json={"result": {"hy": 115, "ht": 1, "registerStatus": None}})
+    )
+    respx.get(f"{API}/Education/api/OnlineStuStatusCertApply/GetStuInfo").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "result": {
+                    "hisStuStatusInfo": [
+                        {"hy": 114, "ht": 2, "isReg": True, "isCurrent": False},
+                        {"hy": 115, "ht": 1, "isReg": True, "isCurrent": True},
+                    ]
+                }
+            },
+        )
+    )
+    client = SisClient(settings)
+    out = await client.registration_status()
+    assert out["registered"] is True
+    assert "115-1" in out["status_text"] and out["source"].startswith("enrollment record")
+    assert out["registration_page"]["registerStatus"] is None
+    await client.aclose()
+
+
+@respx.mock
+async def test_failed_refresh_is_explained(settings):
+    settings.store.save(Session(student_id="410999999", auth_token=make_jwt(exp_in=-10), refresh_token="old"))
+    respx.post(f"{API}/FjuBase/api/Account/RefreshToken").mock(
+        return_value=httpx.Response(401, json={"message": "refresh token expired"})
+    )
+    server = build_server(settings, toolset="student")
+    data = _payload(await server.call_tool("auth_status", {}))
+    assert data["signed_in"] is False
+    assert data["session_file_exists"] is True
+    assert "refresh" in data["last_renew_error"].lower()
+    assert "FJU_PASSWORD" in data["error"]

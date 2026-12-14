@@ -4,7 +4,7 @@ MCP servers for Fu Jen Catholic University student services, so an assistant can
 
 | Server | Service | Status |
 |---|---|---|
-| `fju-sis-mcp` | Student Information Platform (sis.fju.edu.tw): grades, ranks, registration, transcripts, enrollment certificates, course search, leave records | 0.1.0, built offline, **not yet checked against the live API** |
+| `fju-sis-mcp` | Student Information Platform (sis.fju.edu.tw): grades, ranks, registration, transcripts, enrollment certificates, course search, leave records | 0.1.0, read tools checked against the live site on 2026-12-14 |
 
 Planned next: library account (loans, holds, renewals), school news and academic calendar.
 
@@ -42,8 +42,26 @@ uv run fju-sis-mcp logout
 ```
 
 Only the access and refresh tokens are saved, to `~/.config/fju-mcp/sis-session.json` (file mode 0600).
-The password is never written to disk. The server refreshes the token on its own; if the refresh token
-expires, run `login` again, or set `FJU_STUDENT_ID` and `FJU_PASSWORD_FILE` to let it re-login by itself.
+The password is never written to disk by `login`. The server refreshes the token on its own, but the
+platform can refuse a refresh (for example after a long gap), and then every student tool answers
+"not signed in" until you run `login` again.
+
+### Stay signed in across restarts and long gaps
+
+To have the server sign in again by itself, put your credentials in the server's `.env`:
+
+```bash
+cp .env.example .env && chmod 600 .env
+# then set FJU_STUDENT_ID and FJU_PASSWORD in .env
+# (or FJU_PASSWORD_FILE=/path/to/a/chmod-600/file holding just the password)
+```
+
+`credentials_configured: true` in `server_info` or `fju-sis-mcp status` confirms it was picked up. The
+`.env` must sit in the folder you start the server from (or a parent of it), or be named with `FJU_ENV_FILE`.
+
+If a tool still says you aren't signed in, `auth_status` shows the session file it looked at, whether that
+file exists, and the last refresh or re-login error. `serve` also prints a one-line warning at startup
+when it has neither a saved sign-in nor credentials.
 
 ### Run
 
@@ -81,8 +99,18 @@ stdio is still there for clients that launch the server themselves:
 
 ### Tools
 
-Toolset `public` (no sign-in needed, if the school allows guest search): `server_info`, `search_courses`,
-`search_general_ed_courses`.
+Toolset `public` (no sign-in needed): `server_info`, `search_courses`, `search_general_ed_courses`,
+`list_general_ed_subgroups`.
+
+`search_general_ed_courses` takes a 通識領域 code: `NT` 自然與科技, `PT` 人文藝術, `ST` 社會科學,
+`DT` 永續素養 (the Chinese name works too). Optional: `sub_group` (a 學群 code such as `PTA8`, from
+`list_general_ed_subgroups`), `division` (開課部別 `D` 日間部 by default, `C` 進修部, `G` 研究所, `T` 二年制)
+and `open_only` (開放選課條 only). An unknown area code is refused, because the platform would otherwise
+ignore it and return every course.
+
+`registration_status` returns `registered` (true, false or null) and `status_text`. The registration page
+only answers during its query window; outside it, the answer comes from the enrollment record for the
+same term, and `source` says which one was used.
 
 Toolset `student` (default) adds: `auth_status`, `get_student_profile`, `list_grades`, `semester_ranks`,
 `registration_status`, `list_transcripts`, `get_transcript`, `list_enrollment_cert_terms`,

@@ -13,13 +13,14 @@ only the API facts are used here, none of its code). **None has been called live
 | Profile | `GET {api}/Score/api/GradesInquiry/StuBaseInfo?lcId=` | |
 | Grades | `GET {api}/Score/api/GradesInquiry/Grades?LcId=&SortBy=Hy&Descending=true[&Hy=&Ht=]` | |
 | Semester rank | `GET {api}/Score/api/GradesInquiry/Rank/Semester` | |
-| Registration | `GET {api}/Register/api/NotFile/Info?lcID=` | |
+| Registration | `GET {api}/Register/api/NotFile/Info?lcID=` | `result.registerStatus`: 1 = 已完成註冊, null outside the query window (seen live 2026-12-14 for 115-1). The tool then falls back to `isReg` in the enrollment cert list |
 | Transcript list | `GET {api}/Score/api/ServiceDeskDigitalDocProvider/GetAllRecordList?stuNo=&lcId=` | |
 | Transcript PDF | `GET {api}/Score/api/ServiceDeskDigitalDocProvider/ExportSemeTranscriptFile?hy=&ht=&stuNo=&lcid=&isRanking=` | |
 | Enrollment cert terms | `GET {api}/Education/api/OnlineStuStatusCertApply/GetStuInfo?stuNo=&lcId=` | |
 | Enrollment cert PDF | `GET {api}/Education/api/OnlineStuStatusCertApply/Download?stuNO=&entAcaYear=&entAcaTerm=&version=1\|2` | 1 = 中文, 2 = English |
 | Course search | `GET {api}/FjuCourse/api/CourseStudent/CourseStudentQueryByBasics?Hy=&ScoTyp=100&Ht=&CouCna=&TchCna=&lcid=&sortBy=&descending=false&page=&rowsPerPage=&pageNumber=&pageSize=` | **Checked live 2026-12-14**, no token needed. `ScoTyp` (課程類別) is required; 100 = 一般學期 |
-| General-ed search | `GET {api}/FjuCourse/api/CourseStudent/CourseStudentQueryByGDPT?Hy=&Ht=&GDptGroup=&Lcid=&PageNumber=&PageSize=` | |
+| General-ed search | `GET {api}/FjuCourse/api/CourseStudent/CourseStudentQueryByGDPT?Hy=&ScoTyp=100&GDptGroup=&GDptNo=&DayNgt=&ACTFlag=&Ht=&Lcid=&sortBy=&descending=false&page=&rowsPerPage=&pageNumber=&pageSize=` | **Checked live 2026-12-14**, no token. `GDptGroup` 通識領域: NT, PT, ST, DT (an unknown code is ignored and every course comes back). `GDptNo` 學群 (optional). `DayNgt` 開課部別 D/C/G/T. `ACTFlag` true = 開放選課條 only. 115-1 日間部: NT 51, PT 42 rows |
+| General-ed sub-groups | `GET {api}/FjuCourse/api/SelfLearning/SelfLearningGDptNODDL?gdptGroup=&lcId=` | Checked live; `result.result[]` of `{value, label}`, e.g. PTA8 聽覺藝術 |
 | Leave types | `GET {leave}/RefList/RefLeave` | |
 | Class periods | `GET {leave}/Course/Section` | |
 | Leave records | `GET {leave}/StuLeave?hy=&ht=&stuKeyword=&pageNumber=&pageSize=` | |
