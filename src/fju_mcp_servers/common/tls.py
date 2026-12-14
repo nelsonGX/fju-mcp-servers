@@ -28,6 +28,8 @@ from cryptography.hazmat.primitives.serialization import Encoding
 from cryptography.hazmat.primitives.serialization.pkcs7 import load_der_pkcs7_certificates, load_pem_pkcs7_certificates
 from cryptography.x509.oid import AuthorityInformationAccessOID, ExtensionOID
 
+from fju_mcp_servers.common.envfile import env
+
 DEFAULT_CACHE_DIR = Path(os.path.expanduser("~/.config/fju-mcp/ca-cache"))
 MAX_DEPTH = 4
 MAX_CERT_BYTES = 64 * 1024
@@ -52,7 +54,7 @@ def is_issuer_error(exc: BaseException) -> bool:
 
 
 def _cache_dir() -> Path:
-    raw = os.environ.get("FJU_CA_CACHE_DIR")
+    raw = env("FJU_CA_CACHE_DIR")
     return Path(os.path.expanduser(raw)) if raw else DEFAULT_CACHE_DIR
 
 
@@ -69,7 +71,7 @@ def build_ssl_context(extra_pems: list[str] | None = None, cache_dir: Path | Non
         ctx.load_default_certs()
     except Exception:  # noqa: BLE001 - the system store is optional
         pass
-    bundle = os.environ.get("FJU_CA_BUNDLE")
+    bundle = env("FJU_CA_BUNDLE")
     if bundle:
         ctx.load_verify_locations(cafile=os.path.expanduser(bundle))
     for pem in [*cached_pems(cache_dir), *(extra_pems or [])]:

@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import base64
 import io
-import os
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -25,6 +24,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import Field
 
 from fju_mcp_servers import __version__
+from fju_mcp_servers.common.envfile import env
 from fju_mcp_servers.common.output import shape
 from fju_mcp_servers.common.tokenstore import TokenStore
 from fju_mcp_servers.sis.client import (
@@ -64,28 +64,28 @@ class _CachedDoc:
 
 
 def _env_flag(name: str, default: bool = False) -> bool:
-    val = os.environ.get(name)
+    val = env(name)
     if val is None:
         return default
     return val.strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _read_password() -> str | None:
-    path = os.environ.get("FJU_PASSWORD_FILE")
+    path = env("FJU_PASSWORD_FILE")
     if path:
         return Path(path).expanduser().read_text("utf-8").strip() or None
-    return os.environ.get("FJU_PASSWORD") or None
+    return env("FJU_PASSWORD")
 
 
 def settings_from_env() -> SisSettings:
-    lang = os.environ.get("FJU_SIS_LANG", "zh").lower()
+    lang = env("FJU_SIS_LANG", "zh").lower()
     return SisSettings(
-        store=TokenStore(os.environ.get("FJU_SIS_SESSION_FILE", "~/.config/fju-mcp/sis-session.json")),
-        student_id=os.environ.get("FJU_STUDENT_ID") or None,
+        store=TokenStore(env("FJU_SIS_SESSION_FILE", "~/.config/fju-mcp/sis-session.json")),
+        student_id=env("FJU_STUDENT_ID"),
         password=_read_password(),
-        api_base=os.environ.get("FJU_SIS_API_BASE", SisSettings.api_base).rstrip("/"),
-        leave_api_base=os.environ.get("FJU_SIS_LEAVE_API_BASE", SisSettings.leave_api_base).rstrip("/"),
-        system_sn=int(os.environ.get("FJU_SIS_SYSTEM_SN", SisSettings.system_sn)),
+        api_base=env("FJU_SIS_API_BASE", SisSettings.api_base).rstrip("/"),
+        leave_api_base=env("FJU_SIS_LEAVE_API_BASE", SisSettings.leave_api_base).rstrip("/"),
+        system_sn=int(env("FJU_SIS_SYSTEM_SN", str(SisSettings.system_sn))),
         lcid=LCID_EN_US if lang.startswith("en") else LCID_ZH_TW,
         verify_tls=_env_flag("FJU_VERIFY_TLS", True),
     )
@@ -109,7 +109,7 @@ def build_server(
     allowed_hosts: list[str] | None = None,
 ) -> FastMCP:
     settings = settings or settings_from_env()
-    toolset = (toolset or os.environ.get("FJU_SIS_TOOLSET", "student")).lower()
+    toolset = (toolset or env("FJU_SIS_TOOLSET", "student")).lower()
     if toolset not in TOOLSETS:
         raise ValueError(f"FJU_SIS_TOOLSET must be one of {', '.join(TOOLSETS)}")
     raw_writes = _env_flag("FJU_SIS_RAW_WRITES") if raw_writes is None else raw_writes

@@ -6,12 +6,12 @@ import argparse
 import asyncio
 import getpass
 import json
-import os
 import sys
 
 import httpx
 
 from fju_mcp_servers.common import tls
+from fju_mcp_servers.common.envfile import env, load_env
 from fju_mcp_servers.common.httpauth import BearerGate
 from fju_mcp_servers.sis.client import AuthError, SisClient, SisError
 from fju_mcp_servers.sis.server import build_server, settings_from_env
@@ -62,7 +62,7 @@ def _tls_check() -> int:
 
 
 def _serve(args: argparse.Namespace) -> int:
-    allowed = [h.strip() for h in os.environ.get("FJU_MCP_ALLOWED_HOSTS", "").split(",") if h.strip()]
+    allowed = [h.strip() for h in (env("FJU_MCP_ALLOWED_HOSTS") or "").split(",") if h.strip()]
     if args.transport not in ("http", "stdio"):
         print(f"Unknown transport {args.transport!r}; use http or stdio.", file=sys.stderr)
         return 2
@@ -70,8 +70,8 @@ def _serve(args: argparse.Namespace) -> int:
         build_server().run("stdio")
         return 0
 
-    secret = os.environ.get("FJU_MCP_HTTP_TOKEN", "")
-    if not secret and os.environ.get("FJU_MCP_ALLOW_NO_AUTH") != "1":
+    secret = env("FJU_MCP_HTTP_TOKEN") or ""
+    if not secret and env("FJU_MCP_ALLOW_NO_AUTH") != "1":
         print(
             "Refusing to serve HTTP without FJU_MCP_HTTP_TOKEN: this server returns grades and other "
             "personal records. Set the token, or FJU_MCP_ALLOW_NO_AUTH=1 if something in front of it "
@@ -91,6 +91,7 @@ def _serve(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    load_env()
     parser = argparse.ArgumentParser(prog="fju-sis-mcp", description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
     p_login = sub.add_parser("login", help="Sign in with the LDAP account and save tokens (not the password)")
@@ -102,11 +103,11 @@ def main(argv: list[str] | None = None) -> int:
     p_serve.add_argument(
         "--transport",
         choices=["http", "stdio"],
-        default=os.environ.get("FJU_MCP_TRANSPORT", "http"),
+        default=env("FJU_MCP_TRANSPORT", "http"),
         help="http (default, Streamable HTTP at /mcp) or stdio",
     )
-    p_serve.add_argument("--host", default=os.environ.get("FJU_MCP_HOST", "127.0.0.1"))
-    p_serve.add_argument("--port", type=int, default=int(os.environ.get("FJU_MCP_PORT", "8000")))
+    p_serve.add_argument("--host", default=env("FJU_MCP_HOST", "127.0.0.1"))
+    p_serve.add_argument("--port", type=int, default=int(env("FJU_MCP_PORT", "8000")))
     args = parser.parse_args(argv)
 
     if args.cmd == "login":

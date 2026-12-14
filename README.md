@@ -19,6 +19,20 @@ Read-only by design. It can look at your leave records but has **no tool to subm
 uv sync
 ```
 
+### Settings file
+
+Every command reads a `.env` file from the current folder (or the nearest parent folder), so the token
+and other settings can live there instead of in your shell:
+
+```bash
+cp .env.example .env && chmod 600 .env
+# then set at least FJU_MCP_HTTP_TOKEN, e.g. to the output of: openssl rand -hex 32
+```
+
+Real environment variables win over `.env`, and an empty line like `FJU_MCP_PORT=` means "use the default".
+`FJU_ENV_FILE=/path/to/file` points it at a different file. It warns if a `.env` holding a password or
+token is readable by other users.
+
 ### Sign in once
 
 ```bash
@@ -37,8 +51,7 @@ HTTP is the default. It serves Streamable HTTP at `/mcp` and refuses to start wi
 because it returns grades and other personal records:
 
 ```bash
-export FJU_MCP_HTTP_TOKEN=$(openssl rand -hex 32)
-uv run fju-sis-mcp serve                     # http://127.0.0.1:8000/mcp
+uv run fju-sis-mcp serve                     # http://127.0.0.1:8000/mcp, token from .env
 uv run fju-sis-mcp serve --host 0.0.0.0 --port 8000
 ```
 

@@ -249,3 +249,33 @@ def test_serve_stdio_still_available(monkeypatch):
     monkeypatch.setattr(cli, "build_server", lambda **_: FakeServer())
     assert cli.main(["serve", "--transport", "stdio"]) == 0
     assert ran["transport"] == "stdio"
+
+
+def test_env_file_loads_and_real_env_wins(tmp_path, monkeypatch):
+    from fju_mcp_servers.common.envfile import env, load_env
+
+    f = tmp_path / ".env"
+    f.write_text("FJU_SIS_LANG=en   # comment\nFJU_MCP_PORT=9100\nFJU_VERIFY_TLS=\nFJU_TEST_ONLY_A=from-file\n")
+    for k in ("FJU_SIS_LANG", "FJU_MCP_PORT", "FJU_VERIFY_TLS", "FJU_TEST_ONLY_A"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("FJU_MCP_PORT", "8123")
+    assert load_env(f) == f
+    assert env("FJU_SIS_LANG") == "en"
+    assert env("FJU_MCP_PORT") == "8123"  # real environment wins
+    assert env("FJU_VERIFY_TLS", "default") == "default"  # empty means unset
+    from fju_mcp_servers.sis.server import settings_from_env
+
+    s = settings_from_env()
+    assert s.verify_tls is True
+    assert s.lcid == 1033
+
+
+def test_env_file_found_from_working_directory(tmp_path, monkeypatch):
+    from fju_mcp_servers.common.envfile import find_env_file
+
+    (tmp_path / ".env").write_text("X=1\n")
+    sub = tmp_path / "a" / "b"
+    sub.mkdir(parents=True)
+    monkeypatch.chdir(sub)
+    monkeypatch.delenv("FJU_ENV_FILE", raising=False)
+    assert find_env_file() == tmp_path / ".env"
