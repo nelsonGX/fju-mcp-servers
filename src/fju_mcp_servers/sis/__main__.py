@@ -43,6 +43,9 @@ def _status() -> int:
 
 def _serve(args: argparse.Namespace) -> int:
     allowed = [h.strip() for h in os.environ.get("FJU_MCP_ALLOWED_HOSTS", "").split(",") if h.strip()]
+    if args.transport not in ("http", "stdio"):
+        print(f"Unknown transport {args.transport!r}; use http or stdio.", file=sys.stderr)
+        return 2
     if args.transport == "stdio":
         build_server().run("stdio")
         return 0
@@ -62,6 +65,7 @@ def _serve(args: argparse.Namespace) -> int:
     app = mcp.streamable_http_app()
     if secret:
         app = BearerGate(app, secret)
+    print(f"fju-sis MCP listening on http://{args.host}:{args.port}/mcp", file=sys.stderr)
     uvicorn.run(app, host=args.host, port=args.port, log_level="info", proxy_headers=True)
     return 0
 
@@ -74,9 +78,14 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("status", help="Show the saved session, without tokens")
     sub.add_parser("logout", help="Delete the saved session")
     p_serve = sub.add_parser("serve", help="Run the MCP server")
-    p_serve.add_argument("--transport", choices=["stdio", "http"], default="stdio")
-    p_serve.add_argument("--host", default="127.0.0.1")
-    p_serve.add_argument("--port", type=int, default=8000)
+    p_serve.add_argument(
+        "--transport",
+        choices=["http", "stdio"],
+        default=os.environ.get("FJU_MCP_TRANSPORT", "http"),
+        help="http (default, Streamable HTTP at /mcp) or stdio",
+    )
+    p_serve.add_argument("--host", default=os.environ.get("FJU_MCP_HOST", "127.0.0.1"))
+    p_serve.add_argument("--port", type=int, default=int(os.environ.get("FJU_MCP_PORT", "8000")))
     args = parser.parse_args(argv)
 
     if args.cmd == "login":

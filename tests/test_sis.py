@@ -226,3 +226,26 @@ async def test_tool_returns_error_when_signed_out(settings):
     server = build_server(settings, toolset="student")
     data = _payload(await server.call_tool("list_grades", {}))
     assert data["kind"] == "NotLoggedIn"
+
+
+def test_serve_defaults_to_http_and_needs_token(monkeypatch, capsys):
+    from fju_mcp_servers.sis import __main__ as cli
+
+    for var in ("FJU_MCP_HTTP_TOKEN", "FJU_MCP_ALLOW_NO_AUTH", "FJU_MCP_TRANSPORT"):
+        monkeypatch.delenv(var, raising=False)
+    assert cli.main(["serve"]) == 2
+    assert "FJU_MCP_HTTP_TOKEN" in capsys.readouterr().err
+
+
+def test_serve_stdio_still_available(monkeypatch):
+    from fju_mcp_servers.sis import __main__ as cli
+
+    ran = {}
+
+    class FakeServer:
+        def run(self, transport):
+            ran["transport"] = transport
+
+    monkeypatch.setattr(cli, "build_server", lambda **_: FakeServer())
+    assert cli.main(["serve", "--transport", "stdio"]) == 0
+    assert ran["transport"] == "stdio"

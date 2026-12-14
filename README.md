@@ -33,29 +33,38 @@ expires, run `login` again, or set `FJU_STUDENT_ID` and `FJU_PASSWORD_FILE` to l
 
 ### Run
 
-stdio (Claude Desktop, Claude Code):
+HTTP is the default. It serves Streamable HTTP at `/mcp` and refuses to start without a token,
+because it returns grades and other personal records:
+
+```bash
+export FJU_MCP_HTTP_TOKEN=$(openssl rand -hex 32)
+uv run fju-sis-mcp serve                     # http://127.0.0.1:8000/mcp
+uv run fju-sis-mcp serve --host 0.0.0.0 --port 8000
+```
+
+Clients send `Authorization: Bearer <token>` (or `?key=<token>` for clients that can only set a URL).
+Add it to Claude Code with:
+
+```bash
+claude mcp add --transport http fju-sis http://127.0.0.1:8000/mcp --header "Authorization: Bearer $FJU_MCP_HTTP_TOKEN"
+```
+
+When it sits behind a reverse proxy on another hostname, set `FJU_MCP_ALLOWED_HOSTS=sis-mcp.example.com`
+and put TLS in front. `FJU_MCP_HOST`, `FJU_MCP_PORT` and `FJU_MCP_TRANSPORT` set the same defaults from the
+environment.
+
+stdio is still there for clients that launch the server themselves:
 
 ```json
 {
   "mcpServers": {
     "fju-sis": {
       "command": "uv",
-      "args": ["--directory", "/path/to/fju-mcp-servers", "run", "fju-sis-mcp", "serve"]
+      "args": ["--directory", "/path/to/fju-mcp-servers", "run", "fju-sis-mcp", "serve", "--transport", "stdio"]
     }
   }
 }
 ```
-
-Streamable HTTP (for a remote connector):
-
-```bash
-FJU_MCP_HTTP_TOKEN=$(openssl rand -hex 32) \
-FJU_MCP_ALLOWED_HOSTS=sis-mcp.example.com \
-uv run fju-sis-mcp serve --transport http --host 0.0.0.0 --port 8000
-```
-
-HTTP mode refuses to start without `FJU_MCP_HTTP_TOKEN`. Clients send `Authorization: Bearer <token>`
-(or `?key=<token>` for clients that can only set a URL). Put it behind TLS.
 
 ### Tools
 
