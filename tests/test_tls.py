@@ -169,7 +169,9 @@ async def test_client_repairs_chain_and_retries(monkeypatch, tmp_path):
         return tls.ChainReport(host=host, verified_before=False, verified_after=True)
 
     monkeypatch.setattr(tls, "repair_chain", fake_repair)
-    fake_http = type("H", (), {"request": staticmethod(fake_request), "aclose": staticmethod(_noop)})
+    fake_http = type(
+        "H", (), {"request": staticmethod(fake_request), "aclose": staticmethod(_noop), "is_closed": False}
+    )
     monkeypatch.setattr(client, "_make_http", lambda: fake_http())
     client._http = client._make_http()
     resp = await client._send("GET", "https://travellerlink.fju.edu.tw/x")

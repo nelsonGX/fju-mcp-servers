@@ -122,6 +122,8 @@ class SisClient:
 
     async def _send(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
         """Send a request; if the server's certificate chain is incomplete, complete it once and retry."""
+        if self._http.is_closed:  # never fail just because something closed the shared client
+            self._http = self._make_http()
         try:
             return await self._http.request(method, url, **kwargs)
         except httpx.ConnectError as exc:

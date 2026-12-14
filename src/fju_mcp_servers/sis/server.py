@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
+import httpx
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import Field
@@ -116,12 +117,11 @@ def build_server(
     sis = client or SisClient(settings)
     docs: dict[str, _CachedDoc] = {}
 
+    # Over HTTP, FastMCP enters this lifespan once per MCP session, not once per process, so it must not
+    # close the shared school client. The client lives as long as the process.
     @asynccontextmanager
     async def lifespan(_: FastMCP):
-        try:
-            yield {}
-        finally:
-            await sis.aclose()
+        yield {}
 
     security = None
     if allowed_hosts:
@@ -139,6 +139,8 @@ def build_server(
             return shape(result)
         except (AuthError, SisError) as exc:
             return {"error": str(exc), "kind": type(exc).__name__}
+        except httpx.HTTPError as exc:
+            return {"error": f"Could not reach the school server: {exc}", "kind": type(exc).__name__}
 
     # ---- always on ---------------------------------------------------------
 

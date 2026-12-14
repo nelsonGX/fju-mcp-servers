@@ -279,3 +279,17 @@ def test_env_file_found_from_working_directory(tmp_path, monkeypatch):
     monkeypatch.chdir(sub)
     monkeypatch.delenv("FJU_ENV_FILE", raising=False)
     assert find_env_file() == tmp_path / ".env"
+
+
+async def test_client_reopens_after_close(tmp_path):
+    import httpx
+
+    from fju_mcp_servers.common.tokenstore import TokenStore
+    from fju_mcp_servers.sis.client import SisClient, SisSettings
+
+    client = SisClient(
+        SisSettings(store=TokenStore(tmp_path / "s.json")),
+        transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"result": []})),
+    )
+    await client.aclose()
+    assert await client.search_courses(keyword="x") == []
